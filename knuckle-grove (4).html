@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Knuckle Grove</title>
+<meta name="claude:search" content="A VR gorilla game in a forest. You have no legs and move by pushing and pulling with your arms on the ground, rocks and tree trunks while collecting bananas. Works with headset controllers, with a keyboard preview on desktop.">
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+html,body{margin:0;height:100%;overflow:hidden;background:#1d3b2a;color:#fff;font:15px/1.4 system-ui,sans-serif}
+canvas{display:block;touch-action:none}
+#ui{position:fixed;left:0;right:0;top:0;z-index:10;padding:calc(14px + env(safe-area-inset-top,0px)) 14px 14px;background:#1d3b2a}
+button{font:inherit;font-weight:700;background:#ffd23f;color:#1d3b2a;border:0;border-radius:8px;padding:10px 18px;margin-right:12px}
+</style></head><body>
+<div id="ui"><button id="vr">Enter VR</button><button id="desk">Desktop</button><button id="walk" style="touch-action:none;user-select:none;-webkit-user-select:none">Hold to walk</button><span id="msg">Push down and back with your hands to move. Grab trunks to climb. Desktop: hold W to walk, drag to look.</span></div>
+<script>addEventListener('error',e=>{document.getElementById('msg').textContent='Error: '+(e.message||'a file failed to load')},true)</script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const T=THREE,V=(x,y,z)=>new T.Vector3(x,y,z),R=.13;
+const scene=new T.Scene();scene.background=new T.Color(0x9fd3c7);scene.fog=new T.Fog(0x9fd3c7,10,55);
+const cam=new T.PerspectiveCamera(75,innerWidth/innerHeight,.05,100),rig=new T.Group();
+rig.add(cam);scene.add(rig);rig.position.y=1;
+const ren=new T.WebGLRenderer({antialias:true});ren.setSize(innerWidth,innerHeight);
+ren.xr.enabled=true;ren.xr.setReferenceSpaceType('local');document.body.prepend(ren.domElement);
+scene.add(new T.HemisphereLight(0xfff3d6,0x26452f,1));
+const sun=new T.DirectionalLight(0xffffff,.5);sun.position.set(5,10,3);scene.add(sun);
+function mesh(g,c,x=0,y=0,z=0,p=scene){const m=new T.Mesh(g,new T.MeshLambertMaterial({color:c}));m.position.set(x,y,z);p.add(m);return m}
+mesh(new T.CircleGeometry(45,48),0x4f7a3a).rotation.x=-Math.PI/2;
+
+let s=7;const rnd=()=>(s=s*16807%2147483647)/2147483647;
+const trees=[],rocks=[],bananas=[];
+const trunkG=new T.CylinderGeometry(1,1.15,1,8),leafG=new T.IcosahedronGeometry(1,0),rockG=new T.DodecahedronGeometry(1,0);
+for(let i=0;i<90;i++){
+ const a=rnd()*6.283,d=3+rnd()*32,x=Math.cos(a)*d,z=Math.sin(a)*d,r=.18+rnd()*.25,h=4+rnd()*5;
+ mesh(trunkG,0x6b4a2f,x,h/2,z).scale.set(r,h,r);
+ mesh(leafG,[0x2f6b3c,0x3f8a46,0x245a3a][i%3],x,h+.6,z).scale.set(1.8,1.3,1.8);
+ trees.push({x,z,r,h});
+}
+for(let i=0;i<30;i++){
+ const a=rnd()*6.283,d=2+rnd()*25,r=.3+rnd()*.6,p=V(Math.cos(a)*d,r*.2,Math.sin(a)*d);
+ mesh(rockG,0x7c8580,p.x,p.y,p.z).scale.setScalar(r);rocks.push({p,r});
+}
+const banG=new T.TorusGeometry(.18,.055,6,10,2.2);
+for(let i=0;i<20;i++){
+ const t=trees[i*4],high=i%2;
+ const b=mesh(banG,0xffd23f,t.x+t.r+.35,high?1.8+rnd()*2:.5,t.z);
+ b.material.emissive.set(0x554400);bananas.push(b);
+}
+
+// score board that floats in the forest and follows you
+const cv=document.createElement('canvas');cv.width=256;cv.height=64;
+const tex=new T.CanvasTexture(cv),board=new T.Sprite(new T.SpriteMaterial({map:tex}));
+board.scale.set(.8,.2,1);scene.add(board);let score=0;
+function draw(){const g=cv.getContext('2d');g.fillStyle='#1d3b2a';g.fillRect(0,0,256,64);g.fillStyle='#ffd23f';g.font='bold 30px system-ui';g.textAlign='center';g.fillText(score<20?'Bananas '+score+' / 20':'You got them all!',128,43);tex.needsUpdate=true}
+draw();
+
+const hands=[0,1].map(i=>{
+ const c=ren.xr.getController(i);rig.add(c);
+ const g=new T.Group();scene.add(g);
+ mesh(new T.BoxGeometry(.2,.14,.22),0x2b2b2e,0,0,0,g);
+ for(let f=-1;f<=1;f++)mesh(new T.BoxGeometry(.055,.07,.1),0x55504e,f*.065,-.02,-.14,g);
+ const arm=mesh(new T.CylinderGeometry(.11,.07,1,8),0x222225);
+ const h={c,g,arm,side:i?1:-1,anchor:null,src:null};
+ c.addEventListener('connected',e=>{h.src=e.data;h.side=e.data.handedness==='left'?-1:1});
+ return h;
+});
+
+// returns the hand position pushed out of any solid thing, or null if in open air
+function contact(p){
+ const q=p.clone();let hit=false;
+ if(q.y<R){q.y=R;hit=true}
+ for(const t of trees){const dx=q.x-t.x,dz=q.z-t.z,d=Math.hypot(dx,dz),m=t.r*1.1+R;
+  if(d<m&&q.y<t.h){q.x=t.x+dx/(d||1)*m;q.z=t.z+dz/(d||1)*m;hit=true}}
+ for(const k of rocks){const v=q.clone().sub(k.p),d=v.length(),m=k.r*.9+R;
+  if(d<m){q.copy(k.p).addScaledVector(v,m/(d||1));hit=true}}
+ return hit?q:null;
+}
+
+const vel=V(0,0,0),keys={},clock=new T.Clock();let phase=0,yaw=0,pitch=-.35,turned=false,drag=null;
+addEventListener('keydown',e=>keys[e.code]=1);addEventListener('keyup',e=>keys[e.code]=0);
+ren.domElement.onpointerdown=e=>drag=e;addEventListener('pointerup',()=>drag=null);
+addEventListener('pointermove',e=>{if(!drag)return;yaw-=(e.clientX-drag.clientX)*.005;pitch=Math.max(-1.3,Math.min(1,pitch-(e.clientY-drag.clientY)*.004));drag=e});
+addEventListener('resize',()=>{if(ren.xr.isPresenting)return;cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix();ren.setSize(innerWidth,innerHeight)});
+
+const set={monsters:false,friends:true,jump:1,map:0,me:false};
+let au;function sfx(f,d,type='sine',to=f,v=.15){if(!au)return;const t=au.currentTime,o=au.createOscillator(),g=au.createGain();o.type=type;o.frequency.setValueAtTime(f,t);o.frequency.exponentialRampToValueAtTime(to,t+d);g.gain.setValueAtTime(v,t);g.gain.exponentialRampToValueAtTime(.001,t+d);o.connect(g);g.connect(au.destination);o.start(t);o.stop(t+d)}
+function wake(){const A=window.AudioContext||window.webkitAudioContext;if(A){au=au||new A();au.resume()}}
+addEventListener('pointerdown',wake,true);addEventListener('keydown',wake,true);
+const ball=new T.IcosahedronGeometry(1,1),limb=new T.CylinderGeometry(.09,.07,.7,6);
+function orb(p,c,x,y,z,r){const m=mesh(ball,c,x,y,z,p);m.scale.setScalar(r);return m}
+function creature(c,face,eye){const g=new T.Group();scene.add(g);orb(g,c,0,.55,0,.4);orb(g,c,0,1,.15,.25);orb(g,face,0,.97,.33,.15);
+ for(const x of[-.08,.08])orb(g,eye,x,1.05,.47,.035);
+ g.arms=[-1,1].map(s=>{const a=mesh(limb,c,s*.45,.4,.1,g);a.rotation.z=s*.3;return a});return g}
+function gorilla(fur){const g=new T.Group();scene.add(g);
+ orb(g,fur,0,.55,0,.38).scale.set(.5,.38,.34);orb(g,0xd9b98a,0,.68,-.22,.2).scale.set(.3,.2,.14);
+ orb(g,fur,0,1.02,.14,.23);orb(g,0x2b1d1a,0,.96,.31,.16).scale.set(.17,.13,.09);
+ mesh(new T.BoxGeometry(.34,.07,.12),0x2b1d1a,0,1.1,.33,g);
+ for(const x of[-.07,.07])orb(g,0xffb627,x,1.04,.4,.028);
+ mesh(new T.TorusGeometry(.2,.05,6,12),0x58b947,0,.83,.1,g).rotation.x=Math.PI/2;
+ g.arms=[-1,1].map(s=>{const a=mesh(limb,fur,s*.52,.42,.1,g);a.scale.x=a.scale.z=1.4;a.rotation.z=s*.35;return a});return g}
+function walk(g,tx,tz,sp,dt,t){const dx=tx-g.position.x,dz=tz-g.position.z,d=Math.hypot(dx,dz);
+ if(d>.1){g.position.x+=dx/d*sp*dt;g.position.z+=dz/d*sp*dt;g.rotation.y=Math.atan2(dx,dz)}
+ g.arms[0].rotation.x=Math.sin(t*6)*.7;g.arms[1].rotation.x=-Math.sin(t*6)*.7;return d}
+const spot=(min,max)=>{const a=Math.random()*6.283,d=min+Math.random()*(max-min);return V(Math.cos(a)*d,0,Math.sin(a)*d)};
+const friends=[0xa4532a,0x7a3b2a,0xc06a2c,0x5b3426,0x8e5a3a].map(c=>{const g=gorilla(c);g.position.copy(spot(3,15));g.goal=spot(2,18);return g});
+const monsters=[0,1,2].map(()=>{const g=creature(0x4b1f63,0x2a0f38,0xff3b30);g.scale.setScalar(1.35);g.position.copy(spot(14,28));g.goal=spot(10,30);g.rest=0;return g});
+
+function label(w){const c=document.createElement('canvas');c.width=256;c.height=64;const t=new T.CanvasTexture(c),s=new T.Sprite(new T.SpriteMaterial({map:t}));s.scale.set(w,w/4,1);scene.add(s);
+ s.say=x=>{const g=c.getContext('2d');g.fillStyle='#1d3b2a';g.fillRect(0,0,256,64);g.fillStyle='#fff';g.font='bold 28px system-ui';g.textAlign='center';g.fillText(x,128,42);t.needsUpdate=true};return s}
+mesh(new T.CylinderGeometry(.75,.85,.5,12),0x8a623c,0,.25,-2);
+const names=['Forest','Snow','Desert night'];
+const looks=[[0x9fd3c7,0x4f7a3a,0x2f6b3c,1],[0xcfe3f5,0xf2f6fa,0xdfeefa,.7],[0x1c1b3a,0xc9a15f,0x3f7d4a,.45]];
+const ground=scene.children.find(o=>o.geometry&&o.geometry.type==='CircleGeometry');
+const trunks=scene.children.filter(o=>o.geometry===trunkG),leaves=scene.children.filter(o=>o.geometry===leafG);
+function loadMap(){const [sky,soil,leaf,tall]=looks[set.map];scene.background.set(sky);scene.fog.color.set(sky);ground.material.color.set(soil);
+ s=7+set.map*91;trees.forEach((t,i)=>{const a=rnd()*6.283,d=4+rnd()*31;t.x=Math.cos(a)*d;t.z=Math.sin(a)*d;t.h=(4+rnd()*5)*tall;
+  trunks[i].position.set(t.x,t.h/2,t.z);trunks[i].scale.y=t.h;leaves[i].position.set(t.x,t.h+.4,t.z);leaves[i].material.color.set(leaf);leaves[i].scale.setScalar(set.map==2?.7:1.6)});
+ bananas.forEach((b,i)=>{const t=trees[i*4];b.position.set(t.x+t.r+.35,i%2?Math.min(t.h-.5,2.5):.5,t.z);b.visible=true});score=0;draw()}
+const flip=k=>()=>set[k]=!set[k];
+const opts=[
+ {c:0xd9483b,text:()=>'Monsters '+(set.monsters?'on':'off'),hit:flip('monsters')},
+ {c:0x3b82d9,text:()=>'Friends '+(set.friends?'on':'off'),hit:flip('friends')},
+ {c:0xffd23f,text:()=>'Jump '+(set.jump>1?'big':'normal'),hit:()=>set.jump=set.jump>1?1:1.5},
+ {c:0x3fbf6a,text:()=>names[set.map],hit:()=>{set.map=(set.map+1)%3;loadMap()}},
+ {c:0x8b3fbf,text:()=>set.me?'You: monster':'You: gorilla',hit:()=>{set.me=!set.me;dress()}}];
+opts.forEach((o,i)=>{o.p=V((i-2)*.27,.55,-2);mesh(new T.CylinderGeometry(.09,.09,.1,12),o.c,o.p.x,o.p.y,o.p.z);o.l=label(.55);o.l.position.set((i-2)*.34,i%2?1.12:.92,-2);o.l.say(o.text())});
+function press(o){o.hit();o.l.say(o.text());sfx(500,.08,'square',300,.08)}
+addEventListener('keydown',e=>{const o=opts[+e.key-1];if(o&&!e.repeat)press(o)});
+
+const chest=new T.Group();scene.add(chest);const belly=orb(chest,0xa4532a,0,0,0,.3);belly.scale.set(.4,.3,.24);
+function dress(){const c=set.me?0x4b1f63:0xa4532a;belly.material.color.set(c);
+ for(const h of hands){h.arm.material.color.set(c);h.g.children.forEach((m,i)=>m.material.color.set(i?(set.me?0xff3b30:0x2b1d1a):c))}}
+dress();
+
+const sparks=[];
+function burst(p){for(let i=0;i<14;i++){const m=mesh(ball,i%2?0xffd23f:0xffffff,p.x,p.y,p.z);m.scale.setScalar(.06);sparks.push({m,v:V(Math.random()-.5,Math.random(),Math.random()-.5).multiplyScalar(4),t:.8})}}
+// cartoon knockout: spin, shrink, pop into stars, come back later
+function bonk(g){g.dead=1.5;sfx(600,.5,'sawtooth',60)}
+
+let grab=null,time=0,cool=0,growl=2;const last=[V(0,0,0),V(0,0,0)],warn=label(1.2);warn.visible=false;
+function extras(dt,head){
+ time+=dt;cool-=dt;growl-=dt;
+ for(const o of opts){const on=hands.some(h=>h.g.position.distanceTo(o.p)<.13);if(on&&!o.down)press(o);o.down=on}
+ const f0=cam.getWorldDirection(V(0,0,0));f0.y=0;f0.normalize();
+ chest.position.copy(head).addScaledVector(f0,-.15);chest.position.y-=.45;chest.rotation.y=Math.atan2(f0.x,f0.z);
+ for(let i=sparks.length;i--;){const k=sparks[i];k.v.y-=6*dt;k.m.position.addScaledVector(k.v,dt);if((k.t-=dt)<0){scene.remove(k.m);k.m.material.dispose();sparks.splice(i,1)}}
+ for(const f of friends){f.visible=set.friends;if(!set.friends)continue;
+  if(f.dead){f.dead-=dt;f.rotation.y+=15*dt;f.position.y+=dt;f.scale.setScalar(Math.max(.01,f.dead/1.5));
+   if(f.dead<=0){burst(f.position);f.dead=0;f.scale.setScalar(1);f.position.copy(spot(12,30))}continue}
+  const d=Math.hypot(head.x-f.position.x,head.z-f.position.z);
+  if(set.me&&(d<.9||hands.some(h=>h.g.position.distanceTo(V(f.position.x,.6,f.position.z))<.6))){bonk(f);continue}
+  const flee=set.me&&d<8;
+  if(walk(f,flee?f.position.x*2-head.x:f.goal.x,flee?f.position.z*2-head.z:f.goal.z,flee?1.6:1,dt,time)<.5)f.goal=spot(2,18)}
+ let shake=0;hands.forEach((h,i)=>{shake+=h.off.distanceTo(last[i]);last[i].copy(h.off)});
+ if(grab){grab.shake+=Math.min(shake,.3);grab.time+=dt;rig.position.copy(grab.at);vel.set(0,0,0);hands.forEach(h=>h.anchor=null);
+  warn.position.copy(head).add(cam.getWorldDirection(V(0,0,0)).multiplyScalar(1.5));
+  if(grab.shake>4||!set.monsters||set.me){grab.m.rest=5;grab=null}
+  else if(grab.time>3){burst(head.clone().addScaledVector(f0,1));sfx(300,.8,'sawtooth',40,.25);grab.m.rest=8;grab=null;rig.position.set(0,1,0);cool=3}}
+ warn.visible=!!grab||cool>0;if(warn.visible){warn.say(grab?'Shake your arms!':'Bonk! Back to stump');if(!grab)warn.position.copy(head).addScaledVector(f0,1.5)}
+ for(const m of monsters){m.visible=set.monsters;if(!set.monsters)continue;
+  if(grab&&grab.m===m){m.arms.forEach(a=>a.rotation.x=-2.2+Math.sin(grab.time*9));continue}
+  m.rest=Math.max(0,m.rest-dt);
+  const d=Math.hypot(head.x-m.position.x,head.z-m.position.z),safe=Math.hypot(head.x,head.z+2)<4,chase=!set.me&&!m.rest&&!safe&&d<10;
+  if(chase&&growl<0){sfx(110,.6,'sawtooth',55);growl=3}
+  if(walk(m,chase?head.x:m.goal.x,chase?head.z:m.goal.z,chase?1.7:.8,dt,time)<.5&&!chase)m.goal=spot(10,30);
+  if(chase&&!grab&&d<.9&&head.y<2.2){grab={m,at:rig.position.clone(),shake:0,time:0};sfx(200,.4,'square',80)}
+ }
+}
+
+ren.setAnimationLoop(()=>{
+ const dt=Math.min(clock.getDelta(),.033)||.016,vr=ren.xr.isPresenting;
+ if(!vr){cam.rotation.set(pitch,yaw,0,'YXZ');if(keys.KeyW)phase+=dt*5;yaw+=((keys.KeyA||0)-(keys.KeyD||0))*dt*2}
+ rig.updateMatrixWorld(true);
+ const head=cam.getWorldPosition(V(0,0,0));
+ const push=V(0,0,0);let n=0;
+ for(const h of hands){
+  let off;
+  if(vr)off=h.c.getWorldPosition(V(0,0,0)).sub(head).multiplyScalar(1.6); // long gorilla arms
+  else{const p=phase+(h.side>0?Math.PI:0),down=keys.KeyW&&Math.sin(p)>0;
+   off=V(h.side*.4,down?-1.25:-.6,-.6-(keys.KeyW?.45*Math.cos(p):0)).applyAxisAngle(V(0,1,0),yaw)}
+  const want=head.clone().add(off),hit=contact(want);
+  if(hit){
+   if(!h.anchor){h.anchor=hit.clone();sfx(90,.12,'triangle',40);const u=h.src&&h.src.gamepad&&h.src.gamepad.hapticActuators;if(u&&u[0])u[0].pulse(.4,30)}
+   push.add(h.anchor.clone().sub(want));n++;
+  }else h.anchor=null;
+  h.want=want;h.off=off;
+ }
+ if(n){
+  push.divideScalar(n);if(push.length()>.4){push.set(0,0,0);hands.forEach(h=>h.anchor=null)}
+  rig.position.add(push);
+  vel.lerp(push.clone().multiplyScalar(set.jump/dt).clampLength(0,7*set.jump),.35);
+ }else{
+  vel.y-=9.8*dt;rig.position.addScaledVector(vel,dt);
+ }
+ // no legs: your belly rests on the ground
+ const hy=head.y-rig.position.y,low=.65-(rig.position.y+hy);
+ if(low>0){rig.position.y+=low;if(vel.y<0)vel.y=0;const f=Math.exp(-6*dt);vel.x*=f;vel.z*=f}
+ const hx=head.x+push.x,hz=head.z+push.z;
+ for(const t of trees){const dx=hx-t.x,dz=hz-t.z,d=Math.hypot(dx,dz),m=t.r+.3;
+  if(d<m&&head.y<t.h){rig.position.x+=dx/(d||1)*(m-d);rig.position.z+=dz/(d||1)*(m-d)}}
+ const far=Math.hypot(rig.position.x,rig.position.z);
+ if(far>40){rig.position.x*=40/far;rig.position.z*=40/far}
+
+ // right stick: snap turn around your head
+ let stick=0;for(const h of hands)if(h.side>0&&h.src&&h.src.gamepad)stick=h.src.gamepad.axes[2]||0;
+ if(Math.abs(stick)>.7&&!turned){turned=true;
+  rig.updateMatrixWorld(true);const a=-Math.sign(stick)*Math.PI/6,c=cam.getWorldPosition(V(0,0,0)),up=V(0,1,0);
+  rig.position.sub(c).applyAxisAngle(up,a).add(c);rig.rotateY(a);vel.applyAxisAngle(up,a);hands.forEach(h=>h.anchor=null);
+ }else if(Math.abs(stick)<.3)turned=false;
+
+ rig.updateMatrixWorld(true);cam.getWorldPosition(head);
+ const fwd=cam.getWorldDirection(V(0,0,0));fwd.y=0;fwd.normalize();
+ for(const h of hands){
+  const p=h.anchor||h.want;h.g.position.copy(p);
+  h.g.rotation.y=Math.atan2(-fwd.x,-fwd.z);
+  const sh=head.clone().add(V(-fwd.z*h.side*.3,-.3,fwd.x*h.side*.3)).addScaledVector(fwd,-.1);
+  const v=p.clone().sub(sh),len=v.length();
+  h.arm.position.copy(sh).addScaledVector(v,.5);h.arm.scale.y=len;
+  h.arm.quaternion.setFromUnitVectors(V(0,1,0),v.multiplyScalar(-1/(len||1)));
+ }
+ for(const b of bananas){if(!b.visible)continue;b.rotation.y+=dt*2;
+  if(b.position.distanceTo(head)<.55||hands.some(h=>b.position.distanceTo(h.g.position)<.35)){b.visible=false;sfx(700,.25,'sine',1400);score++;draw()}}
+ extras(dt,head);
+ board.position.lerp(head.clone().addScaledVector(fwd,1.8).add(V(0,.55,0)),.08);
+ ren.render(scene,cam);
+});
+
+const desk=document.getElementById('desk');desk.onclick=()=>{desk.blur();pitch=-.35;document.getElementById('msg').textContent='Desktop mode: hold W or the walk button to move, A and D to turn, drag to look.'};
+const w=document.getElementById('walk');w.onpointerdown=e=>{w.setPointerCapture(e.pointerId);keys.KeyW=1};w.onpointerup=w.onpointercancel=w.onlostpointercapture=()=>keys.KeyW=0;w.oncontextmenu=e=>e.preventDefault();
+const btn=document.getElementById('vr'),msg=document.getElementById('msg'),ui=document.getElementById('ui');
+let blocked=false;const noVR=()=>{blocked=true;msg.textContent='VR isn’t available here. Hold W to walk and drag to look. For VR, open this in a headset browser.'};
+if(!navigator.xr)noVR();else navigator.xr.isSessionSupported('immersive-vr').then(ok=>{if(!ok)noVR()}).catch(noVR);
+btn.onclick=async()=>{if(blocked){msg.textContent='VR can’t start: this browser or viewer won’t allow it. Download the file, host it on an https address, and open that in your headset browser.';return}try{
+ const x=await navigator.xr.requestSession('immersive-vr');
+ rig.position.y=Math.max(rig.position.y,1);
+ x.addEventListener('end',()=>{ui.hidden=false});
+ await ren.xr.setSession(x);ui.hidden=true;
+}catch(e){msg.textContent='This viewer blocked VR. Download the file and host it on an https address, then open that in your headset.'}};
+</script></body></html>
